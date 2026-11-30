@@ -1,0 +1,607 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'lehongrin@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && userExists() && userDoc().data.isActive == true;
+    }
+
+    function userRole() {
+      return userDoc().data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isActiveUser() && userRole() == 'admin');
+    }
+
+    function isBiThu() {
+      return isActiveUser() && userRole() == 'bi_thu';
+    }
+
+    function isPhoBiThu() {
+      return isActiveUser() && userRole() == 'pho_bi_thu';
+    }
+
+    function isBanNeNep() {
+      return isActiveUser() && userRole() == 'ban_ne_nep';
+    }
+
+    function isHieuTruong() {
+      return isActiveUser() && userRole() == 'hieu_truong';
+    }
+
+    function isGvcn() {
+      return isActiveUser() && userRole() == 'gvcn';
+    }
+
+    function isStaff() {
+      return isAdmin() || isBiThu() || isPhoBiThu() || isBanNeNep();
+    }
+
+    function canReadSchoolData() {
+      return isStaff() || isHieuTruong();
+    }
+
+    function isLeader() {
+      return isAdmin() || isBiThu() || isPhoBiThu();
+    }
+
+    function isWeekUnlocked(weekId) {
+      return isValidId(weekId)
+        && exists(/databases/$(database)/documents/weeks/$(weekId))
+        && get(/databases/$(database)/documents/weeks/$(weekId)).data.isLocked == false;
+    }
+
+    function isGlobalRankVisibleToGvcn() {
+      return exists(/databases/$(database)/documents/settings/global)
+        && get(/databases/$(database)/documents/settings/global).data.showOtherClassesRankToGvcn == true;
+    }
+
+    // 3. Entity Validators
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'assignedClassId', 'isActive', 'mustChangePassword', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'assignedClassId', 'isActive', 'mustChangePassword', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid) && data.uid == userId
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['admin', 'hieu_truong', 'bi_thu', 'pho_bi_thu', 'ban_ne_nep', 'gvcn']
+        && data.assignedClassId is string && data.assignedClassId.size() <= 64
+        && data.isActive is bool
+        && data.mustChangePassword is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolYear(data, yearId) {
+      return data.keys().hasAll(['id', 'name', 'startDate', 'semester1EndDate', 'endDate', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'startDate', 'semester1EndDate', 'endDate', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == yearId
+        && data.name is string && data.name.size() >= 4 && data.name.size() <= 40
+        && isDateStr(data.startDate)
+        && isDateStr(data.semester1EndDate)
+        && isDateStr(data.endDate)
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolWeek(data, weekId) {
+      return data.keys().hasAll(['id', 'schoolYearId', 'weekNumber', 'name', 'semester', 'startDate', 'endDate', 'monthAssigned', 'isLocked', 'lockedBy', 'lockedByName', 'lockedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolYearId', 'weekNumber', 'name', 'semester', 'startDate', 'endDate', 'monthAssigned', 'isLocked', 'lockedBy', 'lockedByName', 'lockedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == weekId
+        && isValidId(data.schoolYearId)
+        && data.weekNumber is int && data.weekNumber >= 1 && data.weekNumber <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.semester in [1, 2]
+        && isDateStr(data.startDate)
+        && isDateStr(data.endDate)
+        && data.monthAssigned is int && data.monthAssigned >= 1 && data.monthAssigned <= 12
+        && data.isLocked is bool
+        && data.lockedBy is string && data.lockedBy.size() <= 128
+        && data.lockedByName is string && data.lockedByName.size() <= 100
+        && data.lockedAt is string && data.lockedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolClass(data, classId) {
+      return data.keys().hasAll(['id', 'name', 'grade', 'youthUnionName', 'homeroomTeacherUid', 'homeroomTeacherName', 'studentCount', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'grade', 'youthUnionName', 'homeroomTeacherUid', 'homeroomTeacherName', 'studentCount', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == classId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 30
+        && data.grade in [10, 11, 12]
+        && data.youthUnionName is string && data.youthUnionName.size() >= 1 && data.youthUnionName.size() <= 60
+        && data.homeroomTeacherUid is string && data.homeroomTeacherUid.size() <= 128
+        && data.homeroomTeacherName is string && data.homeroomTeacherName.size() <= 100
+        && data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 100
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidViolationType(data, typeId) {
+      return data.keys().hasAll(['id', 'code', 'name', 'severity', 'pointsDeducted', 'isSystemAuto', 'isSevere', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'severity', 'pointsDeducted', 'isSystemAuto', 'isSevere', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == typeId
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.severity in ['nhe', 'trung_binh', 'nang']
+        && data.pointsDeducted is number && data.pointsDeducted >= 0 && data.pointsDeducted <= 20
+        && data.isSystemAuto is bool
+        && data.isSevere is bool
+        && data.isActive is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMovementItem(data, itemId) {
+      return data.keys().hasAll(['id', 'code', 'name', 'category', 'points', 'unitLabel', 'requiresEvidence', 'isGoodStudyWeekBonus', 'isSevereDiscipline', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'category', 'points', 'unitLabel', 'requiresEvidence', 'isGoodStudyWeekBonus', 'isSevereDiscipline', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == itemId
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 220
+        && data.category in ['cong', 'tru']
+        && data.points is number && data.points >= 0 && data.points <= 50
+        && data.unitLabel is string && data.unitLabel.size() >= 1 && data.unitLabel.size() <= 20
+        && data.requiresEvidence is bool
+        && data.isGoodStudyWeekBonus is bool
+        && data.isSevereDiscipline is bool
+        && data.isActive is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalSettings(data) {
+      return data.keys().hasAll(['schoolName', 'province', 'schoolDaysPerWeek', 'dailyBaseScore', 'excusedAbsenceFreeLimit', 'excusedAbsencePenalty', 'goodStudyWeekThreshold', 'goodStudyWeekMin9Or95Count', 'goodStudyWeekMinPeriodScore', 'goodStudyWeekBonus', 'decimalPlaces', 'showOtherClassesRankToGvcn', 'autoLogoutMinutes', 'weekMonthRule', 'periodAverageRule', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['schoolName', 'province', 'schoolDaysPerWeek', 'dailyBaseScore', 'excusedAbsenceFreeLimit', 'excusedAbsencePenalty', 'goodStudyWeekThreshold', 'goodStudyWeekMin9Or95Count', 'goodStudyWeekMinPeriodScore', 'goodStudyWeekBonus', 'decimalPlaces', 'showOtherClassesRankToGvcn', 'autoLogoutMinutes', 'weekMonthRule', 'periodAverageRule', 'updatedAt', 'updatedBy'])
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120
+        && data.province is string && data.province.size() >= 1 && data.province.size() <= 80
+        && data.schoolDaysPerWeek is int && data.schoolDaysPerWeek >= 1 && data.schoolDaysPerWeek <= 7
+        && data.dailyBaseScore is number && data.dailyBaseScore >= 1 && data.dailyBaseScore <= 20
+        && data.excusedAbsenceFreeLimit is int && data.excusedAbsenceFreeLimit >= 0 && data.excusedAbsenceFreeLimit <= 20
+        && data.excusedAbsencePenalty is number && data.excusedAbsencePenalty >= 0 && data.excusedAbsencePenalty <= 5
+        && data.goodStudyWeekThreshold is number && data.goodStudyWeekThreshold >= 0 && data.goodStudyWeekThreshold <= 100
+        && data.goodStudyWeekMin9Or95Count is int && data.goodStudyWeekMin9Or95Count >= 0 && data.goodStudyWeekMin9Or95Count <= 50
+        && data.goodStudyWeekMinPeriodScore is number && data.goodStudyWeekMinPeriodScore >= 0 && data.goodStudyWeekMinPeriodScore <= 10
+        && data.goodStudyWeekBonus is number && data.goodStudyWeekBonus >= 0 && data.goodStudyWeekBonus <= 20
+        && data.decimalPlaces is int && data.decimalPlaces >= 0 && data.decimalPlaces <= 4
+        && data.showOtherClassesRankToGvcn is bool
+        && data.autoLogoutMinutes is int && data.autoLogoutMinutes >= 5 && data.autoLogoutMinutes <= 240
+        && data.weekMonthRule in ['monday', 'majority']
+        && data.periodAverageRule in ['locked_only', 'all']
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidHoliday(data, holidayId) {
+      return data.keys().hasAll(['id', 'date', 'reason', 'schoolYearId', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'date', 'reason', 'schoolYearId', 'createdBy', 'createdAt'])
+        && isDateStr(holidayId) && data.id == holidayId && data.date == holidayId
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200
+        && isValidId(data.schoolYearId)
+        && data.createdBy is string && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyLog(data, logId) {
+      return data.keys().hasAll(['id', 'schoolYearId', 'weekId', 'classId', 'homeroomTeacherUid', 'date', 'excusedAbsences', 'unexcusedAbsences', 'entries', 'totalDeducted', 'dailyScore', 'hasSevereViolation', 'isConfirmed', 'confirmedBy', 'confirmedAt', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolYearId', 'weekId', 'classId', 'homeroomTeacherUid', 'date', 'excusedAbsences', 'unexcusedAbsences', 'entries', 'totalDeducted', 'dailyScore', 'hasSevereViolation', 'isConfirmed', 'confirmedBy', 'confirmedAt', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == logId
+        && isValidId(data.schoolYearId)
+        && isValidId(data.weekId)
+        && isValidId(data.classId)
+        && data.homeroomTeacherUid is string && data.homeroomTeacherUid.size() <= 128
+        && isDateStr(data.date)
+        && data.excusedAbsences is int && data.excusedAbsences >= 0 && data.excusedAbsences <= 100
+        && data.unexcusedAbsences is int && data.unexcusedAbsences >= 0 && data.unexcusedAbsences <= 100
+        && data.entries is list && data.entries.size() <= 50
+        && (data.entries.size() == 0 || data.entries[0] is map)
+        && data.totalDeducted is number && data.totalDeducted >= 0 && data.totalDeducted <= 200
+        && data.dailyScore is number && data.dailyScore >= 0 && data.dailyScore <= 20
+        && data.hasSevereViolation is bool
+        && data.isConfirmed is bool
+        && data.confirmedBy is string && data.confirmedBy.size() <= 128
+        && data.confirmedAt is string && data.confirmedAt.size() <= 40
+        && data.updatedBy is string && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyStudy(data, docId) {
+      return data.keys().hasAll(['id', 'schoolYearId', 'weekId', 'classId', 'homeroomTeacherUid', 'inputMode', 'totalPoints', 'totalPeriods', 'count10', 'count95', 'count9', 'countUnder9', 'countUnder85', 'studyAverage', 'submittedOnTime', 'hasGvcnSignature', 'registeredGoodStudyWeek', 'goodStudyWeekApproved', 'goodStudyWeekApprovedBy', 'notes', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolYearId', 'weekId', 'classId', 'homeroomTeacherUid', 'inputMode', 'totalPoints', 'totalPeriods', 'count10', 'count95', 'count9', 'countUnder9', 'countUnder85', 'studyAverage', 'submittedOnTime', 'hasGvcnSignature', 'registeredGoodStudyWeek', 'goodStudyWeekApproved', 'goodStudyWeekApprovedBy', 'notes', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == docId
+        && isValidId(data.schoolYearId)
+        && isValidId(data.weekId)
+        && isValidId(data.classId)
+        && data.homeroomTeacherUid is string && data.homeroomTeacherUid.size() <= 128
+        && data.inputMode in ['totals', 'buckets']
+        && data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 1000
+        && data.totalPeriods is int && data.totalPeriods >= 0 && data.totalPeriods <= 100
+        && data.count10 is int && data.count10 >= 0 && data.count10 <= 100
+        && data.count95 is int && data.count95 >= 0 && data.count95 <= 100
+        && data.count9 is int && data.count9 >= 0 && data.count9 <= 100
+        && data.countUnder9 is int && data.countUnder9 >= 0 && data.countUnder9 <= 100
+        && data.countUnder85 is int && data.countUnder85 >= 0 && data.countUnder85 <= 100
+        && data.studyAverage is number && data.studyAverage >= 0 && data.studyAverage <= 10
+        && data.submittedOnTime is bool
+        && data.hasGvcnSignature is bool
+        && data.registeredGoodStudyWeek is bool
+        && data.goodStudyWeekApproved is bool
+        && data.goodStudyWeekApprovedBy is string && data.goodStudyWeekApprovedBy.size() <= 128
+        && data.notes is string && data.notes.size() <= 500
+        && data.updatedBy is string && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyMovement(data, docId) {
+      return data.keys().hasAll(['id', 'schoolYearId', 'weekId', 'classId', 'homeroomTeacherUid', 'movementItemId', 'itemName', 'category', 'quantity', 'pointsPerUnit', 'totalPoints', 'isSevereDiscipline', 'note', 'evidenceUrl', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolYearId', 'weekId', 'classId', 'homeroomTeacherUid', 'movementItemId', 'itemName', 'category', 'quantity', 'pointsPerUnit', 'totalPoints', 'isSevereDiscipline', 'note', 'evidenceUrl', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == docId
+        && isValidId(data.schoolYearId)
+        && isValidId(data.weekId)
+        && isValidId(data.classId)
+        && data.homeroomTeacherUid is string && data.homeroomTeacherUid.size() <= 128
+        && isValidId(data.movementItemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 220
+        && data.category in ['cong', 'tru']
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 50
+        && data.pointsPerUnit is number && data.pointsPerUnit >= 0 && data.pointsPerUnit <= 50
+        && data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 250
+        && data.isSevereDiscipline is bool
+        && data.note is string && data.note.size() <= 500
+        && data.evidenceUrl is string && data.evidenceUrl.size() <= 200000
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklySummary(data, docId) {
+      return data.keys().hasAll(['id', 'schoolYearId', 'weekId', 'classId', 'className', 'grade', 'homeroomTeacherUid', 'studyAverage', 'conductAverage', 'bonusPoints', 'penaltyPoints', 'totalScore', 'classification', 'schoolRank', 'gradeRank', 'isComplete', 'isLocked', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolYearId', 'weekId', 'classId', 'className', 'grade', 'homeroomTeacherUid', 'studyAverage', 'conductAverage', 'bonusPoints', 'penaltyPoints', 'totalScore', 'classification', 'schoolRank', 'gradeRank', 'isComplete', 'isLocked', 'updatedAt'])
+        && isValidId(data.id) && data.id == docId
+        && isValidId(data.schoolYearId)
+        && isValidId(data.weekId)
+        && isValidId(data.classId)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && data.grade in [10, 11, 12]
+        && data.homeroomTeacherUid is string && data.homeroomTeacherUid.size() <= 128
+        && data.studyAverage is number && data.studyAverage >= 0 && data.studyAverage <= 10
+        && data.conductAverage is number && data.conductAverage >= 0 && data.conductAverage <= 10
+        && data.bonusPoints is number && data.bonusPoints >= 0 && data.bonusPoints <= 100
+        && data.penaltyPoints is number && data.penaltyPoints >= 0 && data.penaltyPoints <= 200
+        && data.totalScore is number && data.totalScore >= -200 && data.totalScore <= 200
+        && data.classification in ['Xuat sac', 'Tot', 'Kha', 'Trung binh', 'Yeu']
+        && data.schoolRank is int && data.schoolRank >= 0 && data.schoolRank <= 200
+        && data.gradeRank is int && data.gradeRank >= 0 && data.gradeRank <= 200
+        && data.isComplete is bool
+        && data.isLocked is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeedback(data, fbId) {
+      return data.keys().hasAll(['id', 'schoolYearId', 'weekId', 'classId', 'className', 'date', 'authorUid', 'authorName', 'content', 'status', 'replies', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolYearId', 'weekId', 'classId', 'className', 'date', 'authorUid', 'authorName', 'content', 'status', 'replies', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == fbId
+        && isValidId(data.schoolYearId)
+        && isValidId(data.weekId)
+        && isValidId(data.classId)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 30
+        && isDateStr(data.date)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.status in ['moi', 'dang_xu_ly', 'da_phan_hoi']
+        && data.replies is list && data.replies.size() <= 30
+        && (data.replies.size() == 0 || data.replies[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'targetCollection', 'targetId', 'summary', 'oldValue', 'newValue', 'relatedFeedbackId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'targetCollection', 'targetId', 'summary', 'oldValue', 'newValue', 'relatedFeedbackId', 'createdAt'])
+        && isValidId(data.id) && data.id == logId
+        && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actorRole in ['admin', 'hieu_truong', 'bi_thu', 'pho_bi_thu', 'ban_ne_nep', 'gvcn']
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.targetCollection is string && data.targetCollection.size() >= 1 && data.targetCollection.size() <= 64
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && data.oldValue is string && data.oldValue.size() <= 4000
+        && data.newValue is string && data.newValue.size() <= 4000
+        && data.relatedFeedbackId is string && data.relatedFeedbackId.size() <= 100
+        && data.createdAt == request.time;
+    }
+
+    // 4. Collection Rules
+
+    // Users (PII protected: only owner or Admin can get; only Admin can list)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (isBootstrappedAdmin() && request.auth.uid == userId && incoming().role == 'admin' && incoming().isActive == true)
+        );
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'assignedClassId', 'isActive', 'mustChangePassword', 'updatedAt']))
+          || (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'displayName', 'updatedAt']) && incoming().mustChangePassword == false)
+        );
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // School Years
+    match /schoolYears/{yearId} {
+      allow get: if isValidId(yearId) && (canReadSchoolData() || isGvcn());
+      allow list: if canReadSchoolData() || isGvcn();
+      allow create: if isAdmin() && isValidId(yearId) && isValidSchoolYear(incoming(), yearId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(yearId) && isValidSchoolYear(incoming(), yearId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startDate', 'semester1EndDate', 'endDate', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(yearId);
+    }
+
+    // Weeks (Admin manages; Bi thu & Pho bi thu can lock; only Admin & Bi thu can unlock)
+    match /weeks/{weekId} {
+      allow get: if isValidId(weekId) && (canReadSchoolData() || isGvcn());
+      allow list: if canReadSchoolData() || isGvcn();
+      allow create: if isAdmin() && isValidId(weekId) && isValidSchoolWeek(incoming(), weekId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/schoolYears/$(incoming().schoolYearId));
+      allow update: if isSignedIn() && isValidId(weekId) && isValidSchoolWeek(incoming(), weekId)
+        && incoming().id == existing().id
+        && incoming().schoolYearId == existing().schoolYearId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['weekNumber', 'name', 'semester', 'startDate', 'endDate', 'monthAssigned', 'isLocked', 'lockedBy', 'lockedByName', 'lockedAt', 'updatedAt']))
+          || (isLeader() && existing().isLocked == false && incoming().isLocked == true && incoming().lockedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'lockedBy', 'lockedByName', 'lockedAt', 'updatedAt']))
+          || (isBiThu() && existing().isLocked == true && incoming().isLocked == false && incoming().lockedBy == '' && incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'lockedBy', 'lockedByName', 'lockedAt', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(weekId);
+    }
+
+    // Classes
+    match /classes/{classId} {
+      allow get: if isValidId(classId) && (canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().id == userDoc().data.assignedClassId)));
+      allow list: if canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().id == userDoc().data.assignedClassId));
+      allow create: if isAdmin() && isValidId(classId) && isValidSchoolClass(incoming(), classId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(classId) && isValidSchoolClass(incoming(), classId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'grade', 'youthUnionName', 'homeroomTeacherUid', 'homeroomTeacherName', 'studentCount', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(classId);
+    }
+
+    // Violation Types (Table 1)
+    match /violationTypes/{typeId} {
+      allow get: if isValidId(typeId) && (canReadSchoolData() || isGvcn());
+      allow list: if canReadSchoolData() || isGvcn();
+      allow create: if isAdmin() && isValidId(typeId) && isValidViolationType(incoming(), typeId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(typeId) && isValidViolationType(incoming(), typeId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'severity', 'pointsDeducted', 'isSystemAuto', 'isSevere', 'isActive', 'sortOrder', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(typeId);
+    }
+
+    // Movement Items (Table 2)
+    match /movementItems/{itemId} {
+      allow get: if isValidId(itemId) && (canReadSchoolData() || isGvcn());
+      allow list: if canReadSchoolData() || isGvcn();
+      allow create: if isAdmin() && isValidId(itemId) && isValidMovementItem(incoming(), itemId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(itemId) && isValidMovementItem(incoming(), itemId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'category', 'points', 'unitLabel', 'requiresEvidence', 'isGoodStudyWeekBonus', 'isSevereDiscipline', 'isActive', 'sortOrder', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // Global Settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (canReadSchoolData() || isGvcn());
+      allow list: if canReadSchoolData() || isGvcn();
+      allow create, update: if isAdmin() && isValidId(settingId) && settingId == 'global'
+        && isValidGlobalSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == request.auth.uid;
+      allow delete: if false;
+    }
+
+    // Holidays
+    match /holidays/{holidayId} {
+      allow get: if isDateStr(holidayId) && (canReadSchoolData() || isGvcn());
+      allow list: if canReadSchoolData() || isGvcn();
+      allow create: if isAdmin() && isDateStr(holidayId) && isValidHoliday(incoming(), holidayId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/schoolYears/$(incoming().schoolYearId));
+      allow update: if isAdmin() && isDateStr(holidayId) && isValidHoliday(incoming(), holidayId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'schoolYearId']);
+      allow delete: if isAdmin() && isDateStr(holidayId);
+    }
+
+    // Daily Logs (GVCN can only read own class; staff & Hieu truong can read all; writes blocked if week is locked)
+    match /dailyLogs/{logId} {
+      allow get: if isValidId(logId) && (canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId)));
+      allow list: if canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId));
+      allow create: if isStaff() && isValidId(logId) && isValidDailyLog(incoming(), logId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isWeekUnlocked(incoming().weekId)
+        && exists(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow update: if isStaff() && isValidId(logId) && isValidDailyLog(incoming(), logId)
+        && incoming().id == existing().id
+        && incoming().schoolYearId == existing().schoolYearId
+        && incoming().weekId == existing().weekId
+        && incoming().classId == existing().classId
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isWeekUnlocked(existing().weekId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['homeroomTeacherUid', 'excusedAbsences', 'unexcusedAbsences', 'entries', 'totalDeducted', 'dailyScore', 'hasSevereViolation', 'isConfirmed', 'confirmedBy', 'confirmedAt', 'updatedBy', 'updatedAt']);
+      allow delete: if (isAdmin() || isBiThu() || isPhoBiThu()) && isValidId(logId) && isWeekUnlocked(existing().weekId);
+    }
+
+    // Weekly Study (GVCN can only read own class; staff & Hieu truong can read all; writes blocked if week locked)
+    match /weeklyStudy/{docId} {
+      allow get: if isValidId(docId) && (canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId)));
+      allow list: if canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId));
+      allow create: if isStaff() && isValidId(docId) && isValidWeeklyStudy(incoming(), docId)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isWeekUnlocked(incoming().weekId)
+        && exists(/databases/$(database)/documents/classes/$(incoming().classId))
+        && (incoming().goodStudyWeekApproved == false || isLeader());
+      allow update: if isStaff() && isValidId(docId) && isValidWeeklyStudy(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().schoolYearId == existing().schoolYearId
+        && incoming().weekId == existing().weekId
+        && incoming().classId == existing().classId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isWeekUnlocked(existing().weekId)
+        && (
+          (isLeader() && incoming().diff(existing()).affectedKeys().hasOnly(['homeroomTeacherUid', 'inputMode', 'totalPoints', 'totalPeriods', 'count10', 'count95', 'count9', 'countUnder9', 'countUnder85', 'studyAverage', 'submittedOnTime', 'hasGvcnSignature', 'registeredGoodStudyWeek', 'goodStudyWeekApproved', 'goodStudyWeekApprovedBy', 'notes', 'updatedBy', 'updatedAt']))
+          || (isBanNeNep() && incoming().goodStudyWeekApproved == existing().goodStudyWeekApproved && incoming().goodStudyWeekApprovedBy == existing().goodStudyWeekApprovedBy && incoming().diff(existing()).affectedKeys().hasOnly(['homeroomTeacherUid', 'inputMode', 'totalPoints', 'totalPeriods', 'count10', 'count95', 'count9', 'countUnder9', 'countUnder85', 'studyAverage', 'submittedOnTime', 'hasGvcnSignature', 'registeredGoodStudyWeek', 'notes', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(docId) && isWeekUnlocked(existing().weekId);
+    }
+
+    // Weekly Movements (Table 2 entries)
+    match /weeklyMovements/{docId} {
+      allow get: if isValidId(docId) && (canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId)));
+      allow list: if canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId));
+      allow create: if isStaff() && isValidId(docId) && isValidWeeklyMovement(incoming(), docId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isWeekUnlocked(incoming().weekId)
+        && exists(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow update: if isStaff() && isValidId(docId) && isValidWeeklyMovement(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().schoolYearId == existing().schoolYearId
+        && incoming().weekId == existing().weekId
+        && incoming().classId == existing().classId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isWeekUnlocked(existing().weekId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['homeroomTeacherUid', 'movementItemId', 'itemName', 'category', 'quantity', 'pointsPerUnit', 'totalPoints', 'isSevereDiscipline', 'note', 'evidenceUrl', 'updatedAt']);
+      allow delete: if isStaff() && isValidId(docId) && isWeekUnlocked(existing().weekId);
+    }
+
+    // Weekly Summaries
+    match /weeklySummaries/{docId} {
+      allow get: if isValidId(docId) && (canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId || isGlobalRankVisibleToGvcn())));
+      allow list: if canReadSchoolData() || (isGvcn() && (existing().homeroomTeacherUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId || isGlobalRankVisibleToGvcn()));
+      allow create: if isStaff() && isValidId(docId) && isValidWeeklySummary(incoming(), docId)
+        && incoming().updatedAt == request.time
+        && isWeekUnlocked(incoming().weekId);
+      allow update: if isStaff() && isValidId(docId) && isValidWeeklySummary(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().schoolYearId == existing().schoolYearId
+        && incoming().weekId == existing().weekId
+        && incoming().classId == existing().classId
+        && incoming().updatedAt == request.time
+        && (isWeekUnlocked(existing().weekId) || isLeader())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['className', 'grade', 'homeroomTeacherUid', 'studyAverage', 'conductAverage', 'bonusPoints', 'penaltyPoints', 'totalScore', 'classification', 'schoolRank', 'gradeRank', 'isComplete', 'isLocked', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Feedbacks (GVCN writes for own class; Staff replies; Hieu truong monitors)
+    match /feedbacks/{fbId} {
+      allow get: if isValidId(fbId) && (canReadSchoolData() || (isGvcn() && (existing().authorUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId)));
+      allow list: if canReadSchoolData() || (isGvcn() && (existing().authorUid == request.auth.uid || existing().classId == userDoc().data.assignedClassId));
+      allow create: if isValidId(fbId) && isValidFeedback(incoming(), fbId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().status == 'moi'
+        && incoming().replies.size() == 0
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (isStaff() || (isGvcn() && userDoc().data.assignedClassId == incoming().classId));
+      allow update: if isValidId(fbId) && isValidFeedback(incoming(), fbId)
+        && incoming().id == existing().id
+        && incoming().schoolYearId == existing().schoolYearId
+        && incoming().weekId == existing().weekId
+        && incoming().classId == existing().classId
+        && incoming().date == existing().date
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'replies', 'updatedAt']))
+          || (isGvcn() && existing().authorUid == request.auth.uid && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'replies', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(fbId);
+    }
+
+    // Audit Logs (append-only, immutable)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || isBiThu() || isPhoBiThu() || isHieuTruong());
+      allow list: if isAdmin() || isBiThu() || isPhoBiThu() || isHieuTruong();
+      allow create: if (isActiveUser() || isBootstrappedAdmin()) && isValidId(logId) && isValidAuditLog(incoming(), logId);
+      allow update, delete: if false;
+    }
+  }
+}
